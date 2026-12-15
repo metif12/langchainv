@@ -42,14 +42,17 @@ struct MessagesResponse {
 }
 
 struct ContentBlock {
-	block_type string @[json: 'type']
-	text       string
-	thinking   string
-	signature  string
-	data       string
-	id         string
-	name       string
-	input      json2.Any
+	block_type  string @[json: 'type']
+	text        string
+	thinking    string
+	signature   string
+	data        string
+	id          string
+	name        string
+	input       json2.Any
+	tool_use_id string
+	content     json2.Any
+	citations   []json2.Any
 }
 
 struct Usage {
@@ -77,6 +80,7 @@ struct StreamDelta {
 	signature    string
 	partial_json string
 	stop_reason  string
+	citation     json2.Any
 }
 
 struct AnthropicStreamBlock {
@@ -89,6 +93,9 @@ mut:
 	name         string
 	input        json2.Any
 	partial_json string
+	tool_use_id  string
+	content      json2.Any
+	citations    []json2.Any
 }
 
 struct AnthropicStreamState {
@@ -238,13 +245,16 @@ fn (client Client) generate_stream(mut ctx context.Context, request map[string]j
 				}
 				block := event.content_block
 				state.blocks[event.index] = AnthropicStreamBlock{
-					block_type: block.block_type
-					text:       if block.thinking != '' { block.thinking } else { block.text }
-					signature:  block.signature
-					data:       block.data
-					id:         block.id
-					name:       block.name
-					input:      block.input
+					block_type:  block.block_type
+					text:        if block.thinking != '' { block.thinking } else { block.text }
+					signature:   block.signature
+					data:        block.data
+					id:          block.id
+					name:        block.name
+					input:       block.input
+					tool_use_id: block.tool_use_id
+					content:     block.content
+					citations:   block.citations.clone()
 				}
 			}
 			'content_block_delta' {
@@ -283,6 +293,17 @@ fn (client Client) generate_stream(mut ctx context.Context, request map[string]j
 					}
 					'signature_delta' {
 						block.signature += event.delta.signature
+					}
+					'citations_delta' {
+						if event.delta.citation !is map[string]json2.Any {
+							state.error = 'Anthropic returned a malformed citation delta'
+							return
+						}
+						block.citations << event.delta.citation
+						if block.citations.len > max_server_tool_citations {
+							state.error = 'Anthropic text block exceeds the supported citation count'
+							return
+						}
 					}
 					else {
 						state.error = 'Anthropic returned unsupported streaming delta `${event.delta.delta_type}`'
@@ -353,13 +374,16 @@ fn (client Client) generate_stream(mut ctx context.Context, request map[string]j
 			}
 		}
 		content << ContentBlock{
-			block_type: block.block_type
-			text:       block.text
-			signature:  block.signature
-			data:       block.data
-			id:         block.id
-			name:       block.name
-			input:      input
+			block_type:  block.block_type
+			text:        block.text
+			signature:   block.signature
+			data:        block.data
+			id:          block.id
+			name:        block.name
+			input:       input
+			tool_use_id: block.tool_use_id
+			content:     block.content
+			citations:   block.citations
 		}
 	}
 	choice := parse_choice(MessagesResponse{
@@ -393,7 +417,8 @@ fn validate_options(options llms.CallOptions) ! {
 	if options.functions.len > 0 || options.web_search_options != none {
 		return error('Anthropic legacy functions and web search options are not supported')
 	}
-	if options.tool_choice != none && options.tools.len == 0 {
+	if options.tool_choice != none && options.tools.len == 0
+		&& 'server_tools' !in options.provider_options {
 		return error('Anthropic tool_choice requires at least one tool definition')
 	}
 }
@@ -445,24 +470,49 @@ fn make_request(model string, messages []schema.Message, options llms.CallOption
 		}
 		request['stop_sequences'] = json2.Any(stop_sequences)
 	}
-	if options.tools.len > 0 {
-		mut tools := []json2.Any{cap: options.tools.len}
-		for definition in options.tools {
-			if definition.strict {
-				return error('Anthropic Messages does not support strict tool definitions')
-			}
-			mut tool := map[string]json2.Any{
-				'name':         json2.Any(definition.name)
-				'input_schema': definition.parameters
-			}
-			if definition.description != '' {
-				tool['description'] = json2.Any(definition.description)
-			}
-			tools << json2.Any(tool)
+	mut tools := []json2.Any{cap: options.tools.len}
+	for definition in options.tools {
+		if definition.strict {
+			return error('Anthropic Messages does not support strict tool definitions')
 		}
+		mut tool := map[string]json2.Any{
+			'name':         json2.Any(definition.name)
+			'input_schema': definition.parameters
+		}
+		if definition.description != '' {
+			tool['description'] = json2.Any(definition.description)
+		}
+		tools << json2.Any(tool)
+	}
+	if server_tools := options.provider_options['server_tools'] {
+		parsed_server_tools := parse_server_tools(server_tools)!
+		server_names := server_tool_names(parsed_server_tools)
+		mut names := map[string]bool{}
+		for definition in options.tools {
+			names[definition.name] = true
+		}
+		for name in server_names {
+			if names[name] {
+				return error('Anthropic tool name `${name}` is declared by both a client and a server tool')
+			}
+			names[name] = true
+		}
+		if choice := options.tool_choice {
+			if choice.mode.to_lower() in ['tool', 'function'] && choice.name in server_names {
+				return error('Anthropic tool_choice cannot name the server tool `${choice.name}`')
+			}
+		}
+		for tool in parsed_server_tools {
+			tools << tool
+		}
+	}
+	if tools.len > 0 {
 		request['tools'] = json2.Any(tools)
 	}
 	for key, value in options.provider_options {
+		if key == 'server_tools' {
+			continue
+		}
 		request[key] = value
 	}
 	if tool_choice := options.tool_choice {
@@ -522,6 +572,9 @@ fn validate_provider_options(provider_options map[string]json2.Any, max_tokens i
 					'max'] {
 					return error('Anthropic provider_options output_config.effort must be low, medium, high, xhigh, or max')
 				}
+			}
+			'server_tools' {
+				_ := parse_server_tools(value)!
 			}
 			else {
 				return error('Anthropic provider_options key `${key}` is not supported')
@@ -586,22 +639,30 @@ fn convert_message(message schema.Message) !map[string]json2.Any {
 				tool_arguments := json2.decode[json2.Any](part.function_call.arguments, json2.DecoderOptions{}) or {
 					return error('Anthropic tool call arguments must be valid JSON: ${err.msg()}')
 				}
+				block_type := if part.call_type == 'server_tool_use' {
+					'server_tool_use'
+				} else {
+					'tool_use'
+				}
 				content << json2.Any({
-					'type':  json2.Any('tool_use')
+					'type':  json2.Any(block_type)
 					'id':    json2.Any(part.id)
 					'name':  json2.Any(part.function_call.name)
 					'input': tool_arguments
 				})
 			}
 			schema.ToolResult {
-				if message.role != .tool {
-					return error('Anthropic tool results require a tool-role message')
+				if message.role == .ai {
+					content << validate_server_tool_result_replay(part)!
+				} else if message.role == .tool {
+					content << json2.Any({
+						'type':        json2.Any('tool_result')
+						'tool_use_id': json2.Any(part.call_id)
+						'content':     json2.Any(part.content)
+					})
+				} else {
+					return error('Anthropic tool results require a tool or assistant-role message')
 				}
-				content << json2.Any({
-					'type':        json2.Any('tool_result')
-					'tool_use_id': json2.Any(part.call_id)
-					'content':     json2.Any(part.content)
-				})
 			}
 			schema.ImageURLPart {
 				if part.detail != '' {
@@ -675,10 +736,14 @@ fn parse_choice(response MessagesResponse) !llms.Choice {
 	mut reasoning_parts := []string{}
 	mut tool_calls := []schema.ToolCall{}
 	mut parts := []schema.ContentPart{}
+	mut citations := []json2.Any{}
 	for block in response.content {
 		match block.block_type {
 			'text' {
 				text_parts << block.text
+				for citation in normalize_citations(block.citations)! {
+					citations << citation
+				}
 				parts << schema.ContentPart(schema.TextPart{
 					text: block.text
 				})
@@ -697,6 +762,26 @@ fn parse_choice(response MessagesResponse) !llms.Choice {
 				}
 				tool_calls << call
 				parts << schema.ContentPart(call)
+			}
+			'server_tool_use' {
+				if block.id.trim_space() == '' || block.id.len > max_server_tool_id_bytes {
+					return error('Anthropic returned a server tool call without a valid id')
+				}
+				if block.name.trim_space() == '' || block.name.len > max_server_tool_name_bytes {
+					return error('Anthropic returned a server tool call without a valid name')
+				}
+				parts << schema.ContentPart(schema.ToolCall{
+					id:            block.id
+					call_type:     'server_tool_use'
+					function_call: schema.FunctionCall{
+						name:      block.name
+						arguments: json2.encode(block.input, json2.EncoderOptions{})
+					}
+				})
+			}
+			'web_search_tool_result', 'web_fetch_tool_result', 'code_execution_tool_result',
+			'bash_code_execution_tool_result', 'text_editor_code_execution_tool_result' {
+				parts << schema.ContentPart(parse_server_tool_result(block)!)
 			}
 			'thinking' {
 				thinking_text := if block.thinking != '' { block.thinking } else { block.text }
@@ -719,11 +804,16 @@ fn parse_choice(response MessagesResponse) !llms.Choice {
 	if text_parts.len == 0 && reasoning_parts.len == 0 && tool_calls.len == 0 && parts.len == 0 {
 		return error('Anthropic returned no text, reasoning, or tool-use content')
 	}
+	mut generation_info := map[string]json2.Any{}
+	if citations.len > 0 {
+		generation_info['citations'] = json2.Any(citations)
+	}
 	return llms.Choice{
-		content:     text_parts.join('')
-		reasoning:   reasoning_parts.join('')
-		stop_reason: response.stop_reason
-		tool_calls:  tool_calls
-		parts:       parts
+		content:         text_parts.join('')
+		reasoning:       reasoning_parts.join('')
+		stop_reason:     response.stop_reason
+		tool_calls:      tool_calls
+		parts:           parts
+		generation_info: generation_info
 	}
 }

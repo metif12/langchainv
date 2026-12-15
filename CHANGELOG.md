@@ -8,6 +8,10 @@ uses conventional commit prefixes in its history.
 
 ### Added
 
+- `llms/anthropic`: server-side tool definitions for web search, web fetch,
+  code execution, and computer use through typed
+  `provider_options['server_tools']` options, with bounded parsing of server
+  tool use/result content blocks, text citations, and streamed server events.
 - `llms/openai`: OpenAI Responses API support selected with `Options.api`,
   including typed input items, function tools, JSON text formats, streaming
   events, usage mapping, and reasoning-item replay with item ids and encrypted
