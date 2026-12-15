@@ -6,6 +6,12 @@ uses conventional commit prefixes in its history.
 
 ## [Unreleased]
 
+### Added
+
+- `outputparser`: `Defined[T]` decodes optional nested structs and bounded
+  recursive container combinations, with `DefinedLimits` and
+  `new_defined_with_limits` for depth, schema-node, and input-size limits.
+
 ## [0.2.0] - 2026-12-11
 
 ### Changed
