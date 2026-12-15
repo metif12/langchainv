@@ -40,18 +40,29 @@ inject a provider tokenizer when exact counts matter.
 ## Markdown splitting
 
 `MarkdownTextSplitter` keeps source Markdown lines and uses ATX/Setext headings,
-paragraphs, fenced code blocks, and GFM table rows as structural boundaries. It
-can prepend the current heading or the full heading hierarchy to content chunks,
-include fenced code blocks, and group table rows up to the configured limit.
-Fenced code blocks are omitted by default. Set `reference_links: true` to
-resolve supported reference definitions from source lines and render matching
-links as inline destinations, including titles. This source-scanned subset
-does not require V's experimental `x/markdown` module. Code fences, indented
-code, and inline code are kept unchanged. It uses the same length callback and
-chunk overlap rules as the recursive splitter.
+paragraphs, fenced code blocks, GFM table rows, thematic breaks, block quotes,
+bullet/ordered lists, and HTML blocks as structural boundaries. It can prepend
+the current heading or the full heading hierarchy to content chunks, include
+fenced and indented code blocks, and group table rows up to the configured
+limit. Fenced code blocks are omitted by default; indented code is grouped as a
+block only when `code_blocks` is enabled and otherwise stays in the surrounding
+text. Set `reference_links: true` to resolve supported reference definitions
+from source lines and render matching links as inline destinations, including
+titles. This source-scanned subset does not require V's experimental
+`x/markdown` module. Code fences, indented code, and inline code are kept
+unchanged. It uses the same length callback and chunk overlap rules as the
+recursive splitter.
+
+`second_splitter` replaces the recursive splitter for blocks longer than
+`chunk_size`, matching the upstream option of the same name. Short blocks still
+use the default recursive path.
 
 The splitter still uses a line-oriented block pass and does not preserve every
-CommonMark AST construct; see the parity ledger for the remaining gaps.
+CommonMark AST construct. Intentional limits: lazy block-quote/list
+continuation lines are not folded into their container, headings inside block
+quotes or lists do not update the heading hierarchy, generic type-7 HTML blocks
+are only recognized for the CommonMark block tag names, and inline Markdown is
+not re-rendered. See the parity ledger for the remaining gaps.
 
 ## Documents
 

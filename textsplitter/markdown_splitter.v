@@ -3,6 +3,7 @@
 module textsplitter
 
 // MarkdownTextSplitterOptions configures structural Markdown chunking.
+// second_splitter replaces the default recursive splitter used for long blocks.
 @[params]
 pub struct MarkdownTextSplitterOptions {
 pub:
@@ -12,6 +13,7 @@ pub:
 	reference_links        bool
 	keep_heading_hierarchy bool
 	join_table_rows        bool
+	second_splitter        ?TextSplitter
 	length_fn              fn (string) int = rune_count
 }
 
@@ -24,6 +26,7 @@ pub struct MarkdownTextSplitter {
 	reference_links        bool
 	keep_heading_hierarchy bool
 	join_table_rows        bool
+	second_splitter        ?TextSplitter
 	length_fn              fn (string) int = rune_count
 }
 
@@ -66,6 +69,7 @@ pub fn new_markdown_text_splitter(options MarkdownTextSplitterOptions) !Markdown
 		reference_links:        options.reference_links
 		keep_heading_hierarchy: options.keep_heading_hierarchy
 		join_table_rows:        options.join_table_rows
+		second_splitter:        options.second_splitter
 		length_fn:              options.length_fn
 	}
 }
@@ -190,6 +194,57 @@ pub fn (splitter MarkdownTextSplitter) split_text(text string) ![]string {
 			in_table = false
 			table_header = []string{}
 		}
+		if is_thematic_break(line) {
+			if block.len > 0 {
+				chunks << splitter.flush_markdown_block(block, headings)!
+				block = []string{}
+			}
+			chunks << splitter.flush_markdown_block([line], headings)!
+			continue
+		}
+		if is_block_quote_line(line) {
+			if block.len > 0 {
+				chunks << splitter.flush_markdown_block(block, headings)!
+				block = []string{}
+			}
+			end := markdown_block_quote_end(lines, i)
+			chunks << splitter.flush_markdown_block(lines[i..end + 1], headings)!
+			i = end
+			continue
+		}
+		if marker := markdown_list_marker(line) {
+			if marker.indent <= 3
+				&& (!markdown_block_open(block) || !marker.ordered || marker.number == 1) {
+				if block.len > 0 {
+					chunks << splitter.flush_markdown_block(block, headings)!
+					block = []string{}
+				}
+				end := markdown_list_end(lines, i)
+				chunks << splitter.flush_markdown_block(lines[i..end + 1], headings)!
+				i = end
+				continue
+			}
+		}
+		if splitter.code_blocks && is_indented_code_line(line) && !markdown_block_open(block) {
+			if block.len > 0 {
+				chunks << splitter.flush_markdown_block(block, headings)!
+				block = []string{}
+			}
+			end := markdown_indented_code_end(lines, i)
+			chunks << splitter.flush_markdown_block(lines[i..end + 1], headings)!
+			i = end
+			continue
+		}
+		if markdown_html_block_start(line) && !markdown_block_open(block) {
+			if block.len > 0 {
+				chunks << splitter.flush_markdown_block(block, headings)!
+				block = []string{}
+			}
+			end := markdown_html_block_end(lines, i)
+			chunks << splitter.flush_markdown_block(lines[i..end + 1], headings)!
+			i = end
+			continue
+		}
 		block << line
 	}
 	if in_table && table_rows.len > 0 {
@@ -206,8 +261,18 @@ pub fn (splitter MarkdownTextSplitter) split_text(text string) ![]string {
 fn (splitter MarkdownTextSplitter) flush_markdown_block(lines []string, headings []string) ![]string {
 	content := lines.join('\n')
 	context := splitter.heading_context(headings)
-	parts := split_with_recursive_character(content, splitter.chunk_size, splitter.chunk_overlap,
-		splitter.length_fn)!
+	mut parts := []string{}
+	mut used_second_splitter := false
+	if second := splitter.second_splitter {
+		if splitter.length_fn(content) > splitter.chunk_size {
+			parts = second.split_text(content)!
+			used_second_splitter = true
+		}
+	}
+	if !used_second_splitter {
+		parts = split_with_recursive_character(content, splitter.chunk_size, splitter.chunk_overlap,
+			splitter.length_fn)!
+	}
 	mut result := []string{}
 	for part in parts {
 		if context == '' {
@@ -303,6 +368,269 @@ fn set_heading(mut headings []string, level int, heading string) {
 		headings << ''
 	}
 	headings << heading
+}
+
+fn is_thematic_break(line string) bool {
+	trimmed := line.trim_space()
+	if trimmed.len < 3 {
+		return false
+	}
+	marker := trimmed[0]
+	if marker !in [`-`, `*`, `_`] {
+		return false
+	}
+	mut count := 0
+	for character in trimmed {
+		if character == marker {
+			count++
+		} else if character != ` ` && character != `\t` {
+			return false
+		}
+	}
+	return count >= 3
+}
+
+fn is_block_quote_line(line string) bool {
+	mut offset := 0
+	for offset < line.len && offset < 3 && line[offset] == ` ` {
+		offset++
+	}
+	return offset < line.len && line[offset] == `>`
+}
+
+fn markdown_block_quote_end(lines []string, start int) int {
+	mut end := start
+	for index := start + 1; index < lines.len; index++ {
+		if !is_block_quote_line(lines[index]) {
+			break
+		}
+		end = index
+	}
+	return end
+}
+
+struct MarkdownListMarker {
+	ordered bool
+	indent  int
+	marker  string
+	number  int
+}
+
+fn leading_indent_width(line string) int {
+	mut width := 0
+	mut index := 0
+	for index < line.len {
+		if line[index] == ` ` {
+			width++
+		} else if line[index] == `\t` {
+			width += 4
+		} else {
+			break
+		}
+		index++
+	}
+	return width
+}
+
+fn markdown_list_marker(line string) ?MarkdownListMarker {
+	mut offset := 0
+	mut indent := 0
+	for offset < line.len && (line[offset] == ` ` || line[offset] == `\t`) {
+		indent += if line[offset] == `\t` { 4 } else { 1 }
+		offset++
+	}
+	if offset >= line.len {
+		return none
+	}
+	marker := line[offset]
+	if marker in [`-`, `+`, `*`] {
+		if offset + 1 < line.len && line[offset + 1] !in [` `, `\t`] {
+			return none
+		}
+		return MarkdownListMarker{
+			ordered: false
+			indent:  indent
+			marker:  line[offset..offset + 1]
+		}
+	}
+	mut digits := 0
+	for offset + digits < line.len && line[offset + digits] >= `0` && line[offset + digits] <= `9`
+		&& digits < 9 {
+		digits++
+	}
+	if digits == 0 {
+		return none
+	}
+	delimiter := offset + digits
+	if delimiter >= line.len || line[delimiter] !in [`.`, `)`] {
+		return none
+	}
+	if delimiter + 1 < line.len && line[delimiter + 1] !in [` `, `\t`] {
+		return none
+	}
+	return MarkdownListMarker{
+		ordered: true
+		indent:  indent
+		marker:  line[delimiter..delimiter + 1]
+		number:  line[offset..delimiter].int()
+	}
+}
+
+fn markdown_list_end(lines []string, start int) int {
+	mut end := start
+	mut index := start + 1
+	mut pending_blank := false
+	for index < lines.len {
+		line := lines[index]
+		if line.trim_space() == '' {
+			pending_blank = true
+			index++
+			continue
+		}
+		if is_thematic_break(line) {
+			break
+		}
+		if _ := markdown_list_marker(line) {
+			end = index
+			pending_blank = false
+			index++
+			continue
+		}
+		indent := leading_indent_width(line)
+		if pending_blank {
+			if indent >= 2 {
+				end = index
+				pending_blank = false
+				index++
+				continue
+			}
+			break
+		}
+		if indent >= 2 || !is_markdown_block_start(line) {
+			end = index
+			index++
+			continue
+		}
+		break
+	}
+	return end
+}
+
+fn is_markdown_block_start(line string) bool {
+	_, is_heading := markdown_heading_level(line)
+	if is_heading {
+		return true
+	}
+	if _ := opening_fence(line) {
+		return true
+	}
+	return is_block_quote_line(line) || is_thematic_break(line)
+}
+
+fn markdown_block_open(lines []string) bool {
+	if lines.len == 0 {
+		return false
+	}
+	return lines[lines.len - 1].trim_space() != ''
+}
+
+fn is_indented_code_line(line string) bool {
+	return line.starts_with('    ') || line.starts_with('\t')
+}
+
+fn markdown_indented_code_end(lines []string, start int) int {
+	mut end := start
+	mut index := start + 1
+	for index < lines.len {
+		line := lines[index]
+		if line.trim_space() == '' {
+			index++
+			continue
+		}
+		if !is_indented_code_line(line) {
+			break
+		}
+		end = index
+		index++
+	}
+	return end
+}
+
+const markdown_html_block_tags = ['address', 'article', 'aside', 'base', 'basefont', 'blockquote',
+	'body', 'caption', 'center', 'col', 'colgroup', 'dd', 'details', 'dialog', 'dir', 'div', 'dl',
+	'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'frame', 'frameset', 'h1', 'h2',
+	'h3', 'h4', 'h5', 'h6', 'head', 'header', 'hr', 'html', 'iframe', 'legend', 'li', 'link', 'main',
+	'menu', 'menuitem', 'nav', 'noframes', 'ol', 'optgroup', 'option', 'p', 'param', 'section',
+	'source', 'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'title', 'tr', 'track',
+	'ul']
+
+fn markdown_html_block_start(line string) bool {
+	mut offset := 0
+	for offset < line.len && offset < 4 && line[offset] == ` ` {
+		offset++
+	}
+	if offset > 3 || offset >= line.len || line[offset] != `<` {
+		return false
+	}
+	rest := line[offset..]
+	if rest.starts_with('<!--') || rest.starts_with('<?') || rest.starts_with('<!') {
+		return true
+	}
+	mut tag_start := 1
+	if rest.len > 1 && rest[1] == `/` {
+		tag_start = 2
+	}
+	mut tag_end := tag_start
+	for tag_end < rest.len {
+		character := rest[tag_end]
+		if (character >= `a` && character <= `z`) || (character >= `A` && character <= `Z`)
+			|| (character >= `0` && character <= `9`) {
+			tag_end++
+		} else {
+			break
+		}
+	}
+	if tag_end == tag_start {
+		return false
+	}
+	return rest[tag_start..tag_end].to_lower() in markdown_html_block_tags
+}
+
+fn markdown_html_block_end(lines []string, start int) int {
+	first := lines[start].trim_left(' \t')
+	mut end := start
+	mut index := start + 1
+	mut closing := ''
+	if first.starts_with('<!--') {
+		closing = '-->'
+	} else if first.starts_with('<?') {
+		closing = '?>'
+	} else if first.starts_with('<![CDATA[') {
+		closing = ']]>'
+	} else if first.starts_with('<!') {
+		closing = '>'
+	}
+	if closing != '' {
+		if first.contains(closing) {
+			return start
+		}
+		for index < lines.len {
+			end = index
+			if lines[index].contains(closing) {
+				return end
+			}
+			index++
+		}
+		return end
+	}
+	for index < lines.len {
+		if lines[index].trim_space() == '' {
+			break
+		}
+		end = index
+		index++
+	}
+	return end
 }
 
 struct MarkdownFence {

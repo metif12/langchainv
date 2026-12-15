@@ -32,6 +32,18 @@ pub fn (_ RuneTokenizer) decode(tokens []int) !string {
 	return characters.string()
 }
 
+struct PipeSplitter {}
+
+pub fn (_ PipeSplitter) split_text(text string) ![]string {
+	mut parts := []string{}
+	for part in text.split('|') {
+		if part != '' {
+			parts << part
+		}
+	}
+	return parts
+}
+
 fn test_recursive_splitter_merges_with_overlap() {
 	splitter := new_recursive_character_text_splitter(
 		chunk_size:    6
@@ -316,4 +328,115 @@ fn test_token_splitter_enforces_bounded_output_bytes() {
 		return
 	}
 	assert false, 'expected token splitter output bytes to be checked'
+}
+
+fn test_markdown_splitter_flushes_thematic_breaks_as_blocks() {
+	splitter := new_markdown_text_splitter(
+		chunk_size:    512
+		chunk_overlap: 0
+	) or { panic(err) }
+	chunks := splitter.split_text('before\n***\nafter') or { panic(err) }
+	assert chunks == ['before', '***', 'after']
+	underscored := splitter.split_text('before\n___\nafter') or { panic(err) }
+	assert underscored == ['before', '___', 'after']
+	after_list := splitter.split_text('- one\n* * *') or { panic(err) }
+	assert after_list == ['- one', '* * *']
+}
+
+fn test_markdown_splitter_keeps_setext_heading_after_paragraph() {
+	splitter := new_markdown_text_splitter(
+		chunk_size:    512
+		chunk_overlap: 0
+	) or { panic(err) }
+	chunks := splitter.split_text('Title\n---\n\nbody') or { panic(err) }
+	assert chunks.len == 1
+	assert chunks[0].starts_with('## Title')
+	assert chunks[0].contains('body')
+}
+
+fn test_markdown_splitter_treats_dash_after_list_as_thematic_break() {
+	splitter := new_markdown_text_splitter(
+		chunk_size:    512
+		chunk_overlap: 0
+	) or { panic(err) }
+	chunks := splitter.split_text('- one\n- two\n---\n\nafter') or { panic(err) }
+	assert chunks.len == 3
+	assert chunks[0] == '- one\n- two'
+	assert chunks[1] == '---'
+	assert chunks[2] == 'after'
+}
+
+fn test_markdown_splitter_keeps_block_quote_lines_together() {
+	splitter := new_markdown_text_splitter(
+		chunk_size:    512
+		chunk_overlap: 0
+	) or { panic(err) }
+	chunks := splitter.split_text('> quoted\n> still quoted\nafter') or { panic(err) }
+	assert chunks == ['> quoted\n> still quoted', 'after']
+	nested := splitter.split_text('> > nested\nafter') or { panic(err) }
+	assert nested == ['> > nested', 'after']
+}
+
+fn test_markdown_splitter_keeps_list_blocks_together() {
+	splitter := new_markdown_text_splitter(
+		chunk_size:    512
+		chunk_overlap: 0
+	) or { panic(err) }
+	chunks := splitter.split_text('- one\n- two\n***\n\nafter') or { panic(err) }
+	assert chunks.len == 3
+	assert chunks[0] == '- one\n- two'
+	assert chunks[1] == '***'
+	assert chunks[2] == 'after'
+	ordered := splitter.split_text('1. one\n2. two\n   - nested\n> quote') or { panic(err) }
+	assert ordered.len == 2
+	assert ordered[0].starts_with('1. one')
+	assert ordered[0].contains('   - nested')
+	assert ordered[1] == '> quote'
+}
+
+fn test_markdown_splitter_only_interrupts_paragraphs_with_ordered_list_one() {
+	splitter := new_markdown_text_splitter(
+		chunk_size:    512
+		chunk_overlap: 0
+	) or { panic(err) }
+	chunks := splitter.split_text('para\n3. not a list') or { panic(err) }
+	assert chunks == ['para\n3. not a list']
+	after_blank := splitter.split_text('para\n\n3. item') or { panic(err) }
+	assert after_blank == ['para', '3. item']
+}
+
+fn test_markdown_splitter_groups_indented_code_when_enabled() {
+	splitter := new_markdown_text_splitter(
+		chunk_size:    512
+		chunk_overlap: 0
+		code_blocks:   true
+	) or { panic(err) }
+	chunks := splitter.split_text('    code line\n    more code\nafter') or { panic(err) }
+	assert chunks.len == 2
+	assert chunks[0].contains('code line')
+	assert chunks[0].contains('    more code')
+	assert chunks[1] == 'after'
+}
+
+fn test_markdown_splitter_keeps_html_blocks_together() {
+	splitter := new_markdown_text_splitter(
+		chunk_size:    512
+		chunk_overlap: 0
+	) or { panic(err) }
+	chunks := splitter.split_text('<div>\ncontent\n</div>\n\nafter') or { panic(err) }
+	assert chunks == ['<div>\ncontent\n</div>', 'after']
+	comment := splitter.split_text('<!--\n\nnote\n-->\nafter') or { panic(err) }
+	assert comment == ['<!--\n\nnote\n-->', 'after']
+}
+
+fn test_markdown_splitter_uses_second_splitter_for_long_blocks() {
+	splitter := new_markdown_text_splitter(
+		chunk_size:      10
+		chunk_overlap:   0
+		second_splitter: PipeSplitter{}
+	) or { panic(err) }
+	chunks := splitter.split_text('aaaa|bbbb|cccc') or { panic(err) }
+	assert chunks == ['aaaa', 'bbbb', 'cccc']
+	short := splitter.split_text('a|b') or { panic(err) }
+	assert short == ['a|b']
 }

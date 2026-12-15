@@ -11,6 +11,15 @@ uses conventional commit prefixes in its history.
 - `outputparser`: `Defined[T]` decodes optional nested structs and bounded
   recursive container combinations, with `DefinedLimits` and
   `new_defined_with_limits` for depth, schema-node, and input-size limits.
+- `textsplitter`: Markdown splitting now keeps thematic breaks, block quotes,
+  bullet/ordered lists, HTML blocks, and (with `code_blocks`) indented code
+  blocks as structural boundaries, and accepts a `second_splitter` for blocks
+  longer than `chunk_size`.
+
+### Changed
+
+- `textsplitter`: a `---` line after list or quote content is treated as a
+  thematic break instead of a setext heading underline.
 
 ## [0.2.0] - 2026-12-11
 
