@@ -1,4 +1,5 @@
-// Package openai implements OpenAI Chat Completions for LangChainV models.
+// Package openai implements OpenAI Chat Completions and the Responses API for
+// LangChainV models.
 module openai
 
 import context
@@ -15,10 +16,17 @@ const max_request_bytes = 8 * 1024 * 1024
 const max_response_bytes = 16 * 1024 * 1024
 const max_inline_image_bytes = 5 * 1024 * 1024
 
+// API selects the OpenAI endpoint family a client talks to.
+pub enum API {
+	chat_completions
+	responses
+}
+
 // Client implements chat generation over the injectable bounded HTTP transport.
 pub struct Client {
 	api_key         string
 	http_client     httputil.HTTPClient
+	api             API
 	response_format ?ResponseFormat
 pub:
 	base_url string = default_base_url
@@ -27,11 +35,12 @@ pub mut:
 	callbacks ?callbacks.Handler
 }
 
-// Options configures endpoint, default model, and lifecycle callbacks.
+// Options configures endpoint, API family, default model, and lifecycle callbacks.
 pub struct Options {
 pub:
 	base_url        string = default_base_url
 	model           string = default_model
+	api             API    = .chat_completions
 	response_format ?ResponseFormat
 	callbacks       ?callbacks.Handler
 }
@@ -158,6 +167,7 @@ pub fn new_client_with_options(api_key string, http_client httputil.HTTPClient, 
 	return Client{
 		api_key:         api_key
 		http_client:     http_client
+		api:             options.api
 		response_format: options.response_format
 		base_url:        options.base_url.trim_space().trim_right('/')
 		model:           options.model.trim_space()
@@ -174,7 +184,7 @@ pub fn (client Client) complete(mut ctx context.Context, prompt string, options 
 	return response.choices[0].content
 }
 
-// generate_content implements OpenAI Chat Completions and dispatches the
+// generate_content implements the selected OpenAI API and dispatches the
 // configured lifecycle callbacks around the request.
 pub fn (client Client) generate_content(mut ctx context.Context, messages []schema.Message, options llms.CallOptions) !llms.Response {
 	options.validate()!
@@ -182,7 +192,7 @@ pub fn (client Client) generate_content(mut ctx context.Context, messages []sche
 	if mut handler := client.callbacks {
 		handler.llm_generate_content_start(mut ctx, messages)
 	}
-	response := client.generate_chat_content(mut ctx, messages, options) or {
+	response := client.generate_api_content(mut ctx, messages, options) or {
 		if mut handler := client.callbacks {
 			handler.llm_error(mut ctx, err)
 		}
@@ -192,6 +202,13 @@ pub fn (client Client) generate_content(mut ctx context.Context, messages []sche
 		handler.llm_generate_content_end(mut ctx, response)
 	}
 	return response
+}
+
+fn (client Client) generate_api_content(mut ctx context.Context, messages []schema.Message, options llms.CallOptions) !llms.Response {
+	return match client.api {
+		.chat_completions { client.generate_chat_content(mut ctx, messages, options) }
+		.responses { client.generate_responses_content(mut ctx, messages, options) }
+	}
 }
 
 fn (client Client) generate_chat_content(mut ctx context.Context, messages []schema.Message, options llms.CallOptions) !llms.Response {
@@ -635,7 +652,7 @@ fn validate_response_format(response_format ?ResponseFormat) ! {
 }
 
 fn valid_response_format_name(name string) bool {
-	if name.len == 0 || name.len > 64 {
+	if name == '' || name.len > 64 {
 		return false
 	}
 	for character in name.bytes() {
