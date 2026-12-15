@@ -28,7 +28,7 @@ and [model callbacks tutorial](tutorials/model-callbacks.md).
 | Maritaca | [Maritaca](https://github.com/vlang-science/langchainv/blob/main/llms/maritaca/README.md) | Hosted OpenAI-compatible API |
 | Mistral | [Mistral](https://github.com/vlang-science/langchainv/blob/main/llms/mistral/README.md) | Hosted Chat Completions API |
 | Ollama | [Ollama chat and completion](https://github.com/vlang-science/langchainv/blob/main/llms/ollama/README.md) | Local server (`/api/chat`, `/api/generate`) |
-| OpenAI | [Chat Completions](https://github.com/vlang-science/langchainv/blob/main/llms/openai/README.md) | Hosted API or compatible endpoint |
+| OpenAI | [Chat Completions and Responses API](https://github.com/vlang-science/langchainv/blob/main/llms/openai/README.md) | Hosted API or compatible endpoint |
 | Offline fake model | [Canned responses](https://github.com/vlang-science/langchainv/blob/main/llms/fake/README.md) | In-process test fixture |
 | Response cache | [Model response cache](https://github.com/vlang-science/langchainv/blob/main/llms/cache/README.md) | Pluggable backend; bounded in-memory FIFO included |
 

@@ -8,6 +8,10 @@ uses conventional commit prefixes in its history.
 
 ### Added
 
+- `llms/openai`: OpenAI Responses API support selected with `Options.api`,
+  including typed input items, function tools, JSON text formats, streaming
+  events, usage mapping, and reasoning-item replay with item ids and encrypted
+  content; Chat Completions remains the default.
 - `outputparser`: `Defined[T]` decodes optional nested structs and bounded
   recursive container combinations, with `DefinedLimits` and
   `new_defined_with_limits` for depth, schema-node, and input-size limits.
