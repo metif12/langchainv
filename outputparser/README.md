@@ -29,19 +29,23 @@ return errors rather than deferring invalid-pattern failures to parsing.
 `Structured` reads the first fenced `json` block, decodes string-valued fields,
 and verifies all configured response schema names are present. Generic
 `Defined[T]` uses V's compile-time field walk to create an interface-like
-schema and decodes fenced JSON into the concrete struct type. It currently
-supports strings, booleans, numeric fields, their optional forms, slices,
-fixed arrays, and string-keyed maps of those primitives, enums, and nested
-structs. Slices and fixed arrays can also contain nested structs or enums.
-Optional scalar slices and string-keyed maps render as their container type
-or null. Nested scalar slices, slices of scalar maps, and string-keyed maps
-of scalar slices are supported one level deep.
-Fixed arrays of scalar values can contain strings, booleans, numbers, enums, or
-nullable versions of string, boolean, and numeric types. String-keyed maps also
-support scalar enum values and nullable primitive values. Unsupported V field
-types return an error. Maps of nested
-structs require string keys. The `@[json: fieldName]` and `@[describe: "..."]`
-attributes supply JSON names and prompt descriptions.
+schema and decodes fenced JSON into the concrete struct type. It supports
+strings, booleans, numeric fields, enums, their optional forms, nested structs,
+optional nested structs, and bounded combinations of options, slices, fixed
+arrays, and string-keyed maps of those types. Optional scalar and container
+fields render with `| null`; optional array elements are parenthesized.
+String-keyed maps also support nullable primitive values and enums, and maps
+of nested structs require string keys. Unsupported V field types return an
+error.
+
+`Defined` enforces explicit limits while building the schema and parsing:
+`max_depth` bounds nested types and JSON nesting, `max_schema_nodes` bounds the
+generated schema, and `max_input_bytes` bounds the fenced JSON payload.
+`new_defined` uses the defaults; `new_defined_with_limits` accepts a
+`DefinedLimits` value. Inputs that exceed a limit return an error instead of
+recursing without bound, so recursive struct types are rejected at the depth
+limit. The `@[json: fieldName]` and `@[describe: "..."]` attributes supply JSON
+names and prompt descriptions.
 
 `Combining` splits on two consecutive newlines, applies one parser per
 section, and merges only string-valued maps. See the
