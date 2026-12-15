@@ -15,6 +15,11 @@ uses conventional commit prefixes in its history.
   bullet/ordered lists, HTML blocks, and (with `code_blocks`) indented code
   blocks as structural boundaries, and accepts a `second_splitter` for blocks
   longer than `chunk_size`.
+- `prompts`: `Template` now renders a bounded subset of template pipelines,
+  filters (`upper`, `lower`, `trim`, `capitalize`, `length`, `join`, `default`,
+  `replace`), Jinja `if`/`elif`/`else` and `for` statements, Go `if`/`range`/
+  `end` blocks, and Jinja comments; unsupported syntax is rejected with an
+  error and templates are bounded to 32 nested blocks and 1 MiB of output.
 
 ### Changed
 
